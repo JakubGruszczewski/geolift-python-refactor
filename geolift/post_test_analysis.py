@@ -570,32 +570,40 @@ def cumulative_lift(
     stat_test: str = "Total",
     conformal_type: str = "iid",
     ns: int = 1000,
+    n_jobs: int = -1,
 ) -> pd.DataFrame:
     """
     Calculate cumulative lift with each passing treatment period.
+
+    Parameters
+    ----------
+    n_jobs : int
+        Number of parallel workers. -1 = all CPU cores. 1 = sequential.
 
     Returns
     -------
     pd.DataFrame with columns:
         Time, att, att_lb, att_ub, incremental, incremental_lb, incremental_ub
     """
+    import joblib
+    import threading
+
     if X is None:
         X = []
 
-    print("Starting to run iterations of GeoLift to capture cumulative effect.")
-    rows = []
-    max_test_period = treatment_start_time + 1
+    periods = list(range(treatment_start_time + 1, treatment_end_time + 1))
+    total = len(periods)
+    print(f"Starting cumulative lift ({total} iterations, n_jobs={n_jobs}).")
 
-    while max_test_period <= treatment_end_time:
-        if max_test_period % 5 == 0:
-            remaining = treatment_end_time - max_test_period
-            print(f"Currently missing {remaining} iterations.")
+    _counter = {"done": 0}
+    _lock = threading.Lock()
 
+    def _run_one(end_period):
         gl = GeoLift(
             data=data,
             locations=locations,
             treatment_start_time=treatment_start_time,
-            treatment_end_time=max_test_period,
+            treatment_end_time=end_period,
             location_id=location_id,
             time_id=time_id,
             Y_id=Y_id,
@@ -610,18 +618,26 @@ def cumulative_lift(
             conformal_type=conformal_type,
             ns=ns,
         )
-
-        rows.append({
-            "Time": max_test_period,
+        row = {
+            "Time": end_period,
             "att": gl.inference["ATT"].iloc[0],
             "att_lb": gl.inference["Lower.Conf.Int"].iloc[0],
             "att_ub": gl.inference["Upper.Conf.Int"].iloc[0],
             "incremental": gl.incremental,
             "incremental_lb": gl.lower_bound,
             "incremental_ub": gl.upper_bound,
-        })
-        max_test_period += 1
+        }
+        with _lock:
+            _counter["done"] += 1
+            done = _counter["done"]
+            bar = "#" * done + "-" * (total - done)
+            print(f"  [{bar}] {done}/{total}  (period {end_period})", flush=True)
+        return row
 
+    results = joblib.Parallel(n_jobs=n_jobs, backend="threading")(
+        joblib.delayed(_run_one)(p) for p in periods
+    )
+    rows = sorted(results, key=lambda r: r["Time"])
     cumdf = pd.DataFrame(rows)
 
     # Prepend zeros for pre-treatment periods

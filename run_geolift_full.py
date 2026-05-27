@@ -1,7 +1,5 @@
 """
-Run GeoLift on geolift_full.csv
-  Test markets : loc_03, loc_07
-  Treatment    : 2023-04-01 -- 2023-04-15  (periods 91-105)
+Run GeoLift on geolift_full.csv — edit the CONFIG block below, then run.
 """
 import warnings
 warnings.filterwarnings("ignore")
@@ -15,11 +13,15 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 
-HERE       = os.path.dirname(os.path.abspath(__file__))
-DATA_PATH  = os.path.join(HERE, "geolift_full.csv")
-TEST_LOCS  = ["loc_03", "loc_07"]
+# ── CONFIG — edit these ───────────────────────────────────────────────────────
 
-# ── 1. Load & GeoDataRead ────────────────────────────────────────────────────
+HERE                 = os.path.dirname(os.path.abspath(__file__))
+DATA_PATH            = os.path.join(HERE, "geolift_full.csv")
+TEST_LOCS            = ["loc_01"]
+TREATMENT_START_DATE = "2025-03-14"   # first day of treatment
+TREATMENT_END_DATE   = "2025-03-28"   # last day of treatment (or None = last date in data)
+
+# ─────────────────────────────────────────────────────────────────────────────
 
 from geolift.pre_processing import GeoDataRead
 
@@ -29,17 +31,30 @@ print(f"Loaded {len(raw)} rows, columns: {list(raw.columns)}")
 geo = GeoDataRead(raw, date_id="date", location_id="location",
                   Y_id="Y", format="yyyy-mm-dd", summary=True)
 
-# Map 2023-04-01 and 2023-04-15 to integer periods
+# Auto-map dates to integer periods
 date_map = (
-    raw[["date"]]
-    .drop_duplicates()
-    .sort_values("date")
-    .reset_index(drop=True)
+    raw[["date"]].drop_duplicates()
+    .sort_values("date").reset_index(drop=True)
     .assign(time=lambda df: range(1, len(df) + 1))
 )
-t_start = int(date_map.loc[date_map["date"] == "2023-04-01", "time"].values[0])
-t_end   = int(date_map.loc[date_map["date"] == "2023-04-15", "time"].values[0])
-print(f"\nTreatment: periods {t_start} -- {t_end}  ({t_end - t_start + 1} periods)")
+all_dates = date_map["date"].tolist()
+
+def _date_to_period(date_str, label):
+    matches = date_map.loc[date_map["date"] == date_str, "time"]
+    if matches.empty:
+        raise ValueError(
+            f"{label} '{date_str}' not found in data.\n"
+            f"Available dates: {all_dates[0]} ... {all_dates[-1]}"
+        )
+    return int(matches.values[0])
+
+t_start = _date_to_period(TREATMENT_START_DATE, "TREATMENT_START_DATE")
+t_end   = _date_to_period(
+    TREATMENT_END_DATE if TREATMENT_END_DATE else all_dates[-1],
+    "TREATMENT_END_DATE"
+)
+print(f"\nTreatment: {TREATMENT_START_DATE} -- {TREATMENT_END_DATE}  "
+      f"(periods {t_start}--{t_end}, {t_end - t_start + 1} periods)")
 
 # ── 2. GeoLift inference ──────────────────────────────────────────────────────
 
@@ -83,7 +98,7 @@ cum_df = compute_cum_lift(
     model="none",
     fixed_effects=True,
     alpha=0.05,
-    ns=100,
+    ns=20,   # lower ns = faster; CI bands less precise but shape is correct
 )
 
 # ── 4. Plots ──────────────────────────────────────────────────────────────────
@@ -96,25 +111,25 @@ gs  = gridspec.GridSpec(3, 2, figure=fig, hspace=0.45, wspace=0.35)
 # Panel 1 — all markets time series
 ax1 = fig.add_subplot(gs[0, :])
 GeoPlot(geo, treatment_start=t_start, KPI_id="Y", ax=ax1)
-ax1.set_title("All Markets — Time Series  (dashed = treatment start 2023-04-01)")
+ax1.set_title(f"All Markets — Time Series  (dashed = treatment start {TREATMENT_START_DATE})")
 
 # Panel 2 — Lift
 ax2 = fig.add_subplot(gs[1, 0])
 plot_GeoLift(result, type="Lift",
-             treatment_end_date="2023-04-15",
+             treatment_end_date=TREATMENT_END_DATE,
              title=f"Lift  |  {perc_lift:.1f}%  |  p = {pvalue:.4f}",
              ax=ax2)
 
 # Panel 3 — ATT per period
 ax3 = fig.add_subplot(gs[1, 1])
 plot_GeoLift(result, type="ATT",
-             treatment_end_date="2023-04-15",
+             treatment_end_date=TREATMENT_END_DATE,
              title="ATT per Period", ax=ax3)
 
 # Panel 4 — Incrementality bars
 ax4 = fig.add_subplot(gs[2, 0])
 plot_GeoLift(result, type="Incrementality",
-             treatment_end_date="2023-04-15",
+             treatment_end_date=TREATMENT_END_DATE,
              title="Daily Incrementality", ax=ax4)
 
 # Panel 5 — Cumulative lift

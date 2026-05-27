@@ -7,9 +7,11 @@ build/
 *.egg
 
 *.png
+!geolift_full_results.png
 *.csv
 !test_data_raw.csv
 !test_data_geo.csv
+!geolift_full.csv
 
 .env
 .venv

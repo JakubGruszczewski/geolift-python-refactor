@@ -18,8 +18,9 @@ import pandas as pd
 # Valid date format constants (mirrors R source)
 # ---------------------------------------------------------------------------
 
+# American formats (mm/dd/yyyy) are intentionally excluded to prevent
+# ambiguous date parsing — only day-first (dd/mm/yyyy) and ISO (yyyy/mm/dd) are accepted.
 _VALID_DAY = [
-    "mm/dd/yyyy", "mm-dd-yyyy", "mm.dd.yyyy", "mmddyyyy",
     "dd/mm/yyyy", "dd-mm-yyyy", "dd.mm.yyyy", "ddmmyyyy",
     "yyyy/mm/dd", "yyyy-mm-dd", "yyyy.mm.dd", "yyyymmdd",
 ]
@@ -86,7 +87,7 @@ def GeoDataRead(
     date_id: str = "date",
     location_id: str = "location",
     Y_id: str = "units",
-    format: str = "mm/dd/yyyy",
+    format: str = "yyyy-mm-dd",
     X: List[str] = None,
     summary: bool = False,
     keep_unix_time: bool = False,
@@ -129,9 +130,21 @@ def GeoDataRead(
     fmt = format.lower()
 
     if fmt not in _VALID_FORMATS:
-        print("Error: Please enter a valid date format. Valid formats are:")
+        print("Error: Please enter a valid date format.")
+        print("Note: American format (mm/dd/yyyy) is not accepted.")
+        print("Accepted formats are:")
         print(_VALID_FORMATS)
         return None
+
+    if fmt in ["dd/mm/yyyy", "dd-mm-yyyy", "dd.mm.yyyy", "ddmmyyyy"]:
+        _fmt_family = "day-first (dd/mm/yyyy)"
+    elif fmt in ["yyyy/mm/dd", "yyyy-mm-dd", "yyyy.mm.dd", "yyyymmdd"]:
+        _fmt_family = "ISO (yyyy/mm/dd)"
+    elif fmt in _VALID_WEEK:
+        _fmt_family = "week-based"
+    else:
+        _fmt_family = "month-based"
+    print(f"Date format detected: {fmt}  [{_fmt_family}]")
 
     # Rename to standard names
     df = data.copy()

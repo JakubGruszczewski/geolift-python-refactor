@@ -1,5 +1,9 @@
 """
 Run GeoLift on geolift_full.csv — edit the CONFIG block below, then run.
+
+R equivalent:
+    GeoTestData <- GeoDataRead(data, date_id, location_id, Y_id, X, format, summary)
+    GeoTest     <- GeoLift(data, locations, treatment_start_time, treatment_end_time, X, ...)
 """
 import warnings
 warnings.filterwarnings("ignore")
@@ -21,6 +25,15 @@ TEST_LOCS            = ["loc_01"]
 TREATMENT_START_DATE = "2025-03-14"   # first day of treatment
 TREATMENT_END_DATE   = "2025-03-28"   # last day of treatment (or None = last date in data)
 
+# Covariates (X) — R equivalent: X = c("col1", "col2")
+# Must be column names present in the CSV. Use [] if no covariates are available.
+# In R, covariates are passed to the augsynth prognostic function (ridge/gsyn);
+# in this Python port they are appended to the SCM matching matrix — at model="none"
+# they improve the synthetic control weights; at "ridge"/"gsyn" they also enter
+# the augmentation step.
+# IMPORTANT: the same X columns must be passed to both GeoDataRead and GeoLift.
+X_COVARIATES         = []   # e.g. ["impressions", "spend"] if those columns exist in the CSV
+
 # ─────────────────────────────────────────────────────────────────────────────
 
 from geolift.pre_processing import GeoDataRead
@@ -28,8 +41,25 @@ from geolift.pre_processing import GeoDataRead
 raw = pd.read_csv(DATA_PATH)
 print(f"Loaded {len(raw)} rows, columns: {list(raw.columns)}")
 
-geo = GeoDataRead(raw, date_id="date", location_id="location",
-                  Y_id="Y", format="yyyy-mm-dd", summary=True)
+# ── 1. GeoDataRead ────────────────────────────────────────────────────────────
+# R: GeoTestData <- GeoDataRead(
+#       data          = GeoLift_PreTest,   # raw data frame
+#       date_id       = "date",            # name of the date column
+#       location_id   = "location",        # name of the geo-unit column
+#       Y_id          = "Y",              # name of the KPI / outcome column
+#       X             = c(),               # vector of covariate column names (empty = none)
+#       format        = "yyyy-mm-dd",      # date format — only dd/mm/yyyy or yyyy/mm/dd
+#       summary       = TRUE               # whether to print a data summary
+#    )
+geo = GeoDataRead(
+    data        = raw,
+    date_id     = "date",        # date column (string)
+    location_id = "location",    # geo-unit column
+    Y_id        = "Y",           # KPI column (e.g. sales, conversions)
+    X           = X_COVARIATES,  # list of covariate column names; [] = no covariates
+    format      = "yyyy-mm-dd",  # date format in the CSV; American format mm/dd/yyyy is rejected
+    summary     = True,          # prints: number of locations, time periods, dropped rows
+)
 
 # Auto-map dates to integer periods
 date_map = (
@@ -57,20 +87,45 @@ print(f"\nTreatment: {TREATMENT_START_DATE} -- {TREATMENT_END_DATE}  "
       f"(periods {t_start}--{t_end}, {t_end - t_start + 1} periods)")
 
 # ── 2. GeoLift inference ──────────────────────────────────────────────────────
+# R: GeoTest <- GeoLift(
+#       data                 = GeoTestData,     # output of GeoDataRead
+#       treatment_start_time = 91,              # first treatment period (int)
+#       treatment_end_time   = 105,             # last treatment period (int)
+#       locations            = c("chicago"),    # vector of test location names
+#       Y_id                 = "Y",             # KPI column name
+#       time_id              = "time",          # time column name
+#       location_id          = "location",      # geo-unit column name
+#       X                    = c(),             # same covariates as in GeoDataRead!
+#       model                = "none",          # "none" | "ridge" | "gsyn" | "best"
+#                                               #   "none"  = pure SCM, no augmentation
+#                                               #   "ridge" = SCM + Ridge bias correction
+#                                               #   "gsyn"  = SCM + Generalized Synth Control
+#                                               #   "best"  = auto-select model by L2 imbalance
+#       fixed_effects        = TRUE,            # unit-level demeaning (recommended)
+#       alpha                = 0.1,             # significance level (0.1 = 90% CI)
+#       ConfidenceIntervals  = FALSE,           # whether to compute CIs (slow!)
+#       conformal_type       = "iid",           # "iid" (random) | "block" (time-block)
+#       ns                   = 1000             # number of permutations; more = more precise p-value
+#    )
 
 from geolift.post_test_analysis import GeoLift, cumulative_lift as compute_cum_lift
 
 print("\nRunning GeoLift inference...")
 result = GeoLift(
-    data=geo,
-    locations=TEST_LOCS,
-    treatment_start_time=t_start,
-    treatment_end_time=t_end,
-    model="none",
-    fixed_effects=True,
-    alpha=0.05,
-    conformal_type="iid",
-    ns=200,
+    data                 = geo,          # output of GeoDataRead
+    locations            = TEST_LOCS,    # list of test locations (must exist in data)
+    treatment_start_time = t_start,      # first treatment period (integer)
+    treatment_end_time   = t_end,        # last treatment period (integer)
+    Y_id                 = "Y",          # KPI column
+    time_id              = "time",       # time column (integers 1, 2, 3, ...)
+    location_id          = "location",   # geo-unit column
+    X                    = X_COVARIATES, # same covariates as in GeoDataRead!
+    model                = "none",       # "none" / "ridge" / "gsyn" / "best"
+    fixed_effects        = True,         # unit fixed effects (subtracts unit mean)
+    alpha                = 0.05,         # significance level — 0.05 = 95% CI
+    ConfidenceIntervals  = False,        # True = compute CIs (significantly slower)
+    conformal_type       = "iid",        # permutation type: "iid" or "block"
+    ns                   = 200,          # number of permutations (more = slower, more precise)
 )
 
 att       = result.inference["ATT"].iloc[0]
@@ -88,17 +143,32 @@ print(f"  95% CI      : [{lb:.4f}, {ub:.4f}]")
 print(f"{'='*50}\n")
 
 # ── 3. Cumulative lift ────────────────────────────────────────────────────────
+# R: cumulative_lift(
+#       data                 = GeoTestData,
+#       locations            = c("chicago"),
+#       treatment_start_time = 91,
+#       treatment_end_time   = 105,
+#       X                    = c(),        # same covariates as above
+#       model                = "none",
+#       fixed_effects        = TRUE,
+#       alpha                = 0.1,
+#       ns                   = 40          # ns can be lower here for speed
+#    )
 
 print("Running cumulative lift...")
 cum_df = compute_cum_lift(
-    data=geo,
-    locations=TEST_LOCS,
-    treatment_start_time=t_start,
-    treatment_end_time=t_end,
-    model="none",
-    fixed_effects=True,
-    alpha=0.05,
-    ns=20,   # lower ns = faster; CI bands less precise but shape is correct
+    data                 = geo,          # output of GeoDataRead
+    locations            = TEST_LOCS,    # list of test locations
+    treatment_start_time = t_start,      # first treatment period
+    treatment_end_time   = t_end,        # last treatment period
+    Y_id                 = "Y",
+    time_id              = "time",
+    location_id          = "location",
+    X                    = X_COVARIATES, # same covariates as above
+    model                = "none",       # must match the model used in GeoLift above
+    fixed_effects        = True,
+    alpha                = 0.05,
+    ns                   = 20,           # lower ns = faster; CI bands less precise but curve shape is correct
 )
 
 # ── 4. Plots ──────────────────────────────────────────────────────────────────
@@ -148,3 +218,49 @@ out = os.path.join(HERE, "geolift_full_results.png")
 fig.savefig(out, dpi=150, bbox_inches="tight")
 print(f"Saved: {out}")
 print("Done.")
+
+
+# =============================================================================
+# EXAMPLE WITH COVARIATES — how to run with X when extra columns exist in the CSV
+# =============================================================================
+#
+# Assume the CSV has columns: date, location, Y, impressions, spend
+#
+# STEP 1 — set CONFIG:
+#   X_COVARIATES = ["impressions", "spend"]
+#
+# STEP 2 — GeoDataRead aggregates covariates by sum per (location, time):
+#   geo = GeoDataRead(
+#       data        = raw,
+#       date_id     = "date",
+#       location_id = "location",
+#       Y_id        = "Y",
+#       X           = ["impressions", "spend"],   # R: X = c("impressions", "spend")
+#       format      = "yyyy-mm-dd",
+#       summary     = True,
+#   )
+#   # Output: DataFrame with columns [location, time, Y, impressions, spend]
+#
+# STEP 3 — GeoLift receives the same covariates:
+#   result = GeoLift(
+#       data                 = geo,
+#       locations            = ["warsaw"],
+#       treatment_start_time = t_start,
+#       treatment_end_time   = t_end,
+#       X                    = ["impressions", "spend"],   # R: X = c("impressions", "spend")
+#       model                = "ridge",   # with covariates, "ridge" or "gsyn" is recommended
+#       fixed_effects        = True,
+#       alpha                = 0.05,
+#       ns                   = 500,
+#   )
+#
+# BEHAVIOUR vs R:
+#   In the original R package (augsynth): X enters the prognostic formula:
+#     augsynth(Y ~ impressions + spend, location, time, t_int, data, progfunc="Ridge")
+#   In this Python port: X is appended to the SCM matching matrix (Z0/Z1),
+#   which forces the synthetic control weights to also match on X values —
+#   methodologically equivalent at model="none". At model="ridge"/"gsyn",
+#   X also enters the augmentation step.
+#
+# RULE: X must be present in the CSV, passed to GeoDataRead AND to GeoLift — same names.
+# =============================================================================
